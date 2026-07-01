@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Air Gesture Drawing</title>
+
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      font-family: Arial, sans-serif;
+    }
+
+    body {
+      overflow: hidden;
+      background: #050505;
+      color: white;
+      height: 100vh;
+      width: 100vw;
+    }
+
+    #video {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      object-fit: cover;
+      transform: scaleX(-1);
+      z-index: 1;
+      opacity: 0.85;
+    }
+
+    #canvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      z-index: 2;
+      touch-action: none;
+    }
+
+    .top-bar {
+      position: fixed;
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 10;
+      width: 94%;
+      max-width: 620px;
+      padding: 12px;
+      border-radius: 20px;
+      background: rgba(0, 0, 0, 0.45);
+      backdrop-filter: blur(14px);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      border: 1px solid rgba(255,255,255,0.18);
+    }
+
+    button, input {
+      border: 0;
+      outline: 0;
+      border-radius: 12px;
+      font-size: 14px;
+    }
+
+    button {
+      padding: 10px 13px;
+      background: white;
+      color: black;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    #startBtn {
+      background: #00ffcc;
+      color: #00110e;
+    }
+
+    input[type="color"] {
+      width: 44px;
+      height: 39px;
+      padding: 3px;
+      background: white;
+    }
+
+    input[type="range"] {
+      width: 100px;
+      accent-color: white;
+    }
+
+    .status {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 10;
+      width: 92%;
+      max-width: 520px;
+      text-align: center;
+      background: rgba(0,0,0,0.62);
+      border: 1px solid rgba(255,255,255,0.15);
+      padding: 11px 14px;
+      border-radius: 999px;
+      font-size: 14px;
+      line-height: 1.35;
+      backdrop-filter: blur(10px);
+    }
+
+    .cursor {
+      position: fixed;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: rgba(0, 255, 204, 0.85);
+      border: 2px solid white;
+      transform: translate(-50%, -50%);
+      z-index: 8;
+      pointer-events: none;
+      display: none;
+      box-shadow: 0 0 18px rgba(0,255,204,0.8);
+    }
+
+    @media (max-width: 420px) {
+      button {
+        padding: 9px 10px;
+        font-size: 13px;
+      }
+
+      input[type="range"] {
+        width: 82px;
+      }
+
+      .top-bar {
+        gap: 7px;
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="canvas"></canvas>
+
+  <div class="top-bar">
+    <button id="startBtn">Start Camera</button>
+    <input type="color" id="colorPicker" value="#00ffcc" title="Color">
+    <input type="range" id="brushSize" min="2" max="35" value="8" title="Brush Size">
+    <button id="clearBtn">Clear</button>
+    <button id="saveBtn">Save</button>
+  </div>
+
+  <div class="cursor" id="cursor"></div>
+
+  <div class="status" id="status">
+    Press Start Camera. ☝️ Index finger = draw, ✌️ two fingers = move/stop.
+  </div>
+
+  <script>
+    const video = document.getElementById("video");
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+
+    const startBtn = document.getElementById("startBtn");
+    const clearBtn = document.getElementById("clearBtn");
+    const saveBtn = document.getElementById("saveBtn");
+    const colorPicker = document.getElementById("colorPicker");
+    const brushSize = document.getElementById("brushSize");
+    const statusBox = document.getElementById("status");
+    const cursor = document.getElementById("cursor");
+
+    let lastX = null;
+    let lastY = null;
+    let camera = null;
+    let cameraStarted = false;
+
+    function resizeCanvas() {
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.floor(window.innerWidth * dpr);
+      canvas.height = Math.floor(window.innerHeight * dpr);
+      canvas.style.width = window.innerWidth + "px";
+      canvas.style.height = window.innerHeight + "px";
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    window.addEventListener("resize", resizeCanvas);
+    resizeCanvas();
+
+    function isFingerUp(tip, pip) {
+      return tip.y < pip.y;
+    }
+
+    function setStatus(text) {
+      statusBox.textContent = text;
+    }
+
+    function resetLine() {
+      lastX = null;
+      lastY = null;
+    }
+
+    function drawLine(x, y) {
+      ctx.strokeStyle = colorPicker.value;
+      ctx.lineWidth = Number(brushSize.value);
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+
+      if (lastX !== null && lastY !== null) {
+        ctx.beginPath();
+        ctx.moveTo(lastX, lastY);
+        ctx.lineTo(x, y);
+        ctx.stroke();
+      }
+
+      lastX = x;
+      lastY = y;
+    }
+
+    function updateCursor(x, y, show = true) {
+      cursor.style.display = show ? "block" : "none";
+      cursor.style.left = x + "px";
+      cursor.style.top = y + "px";
+      cursor.style.background = colorPicker.value;
+    }
+
+    clearBtn.addEventListener("click", () => {
+      ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+      resetLine();
+      setStatus("Canvas cleared.");
+    });
+
+    saveBtn.addEventListener("click", () => {
+      const temp = document.createElement("canvas");
+      temp.width = canvas.width;
+      temp.height = canvas.height;
+
+      const tempCtx = temp.getContext("2d");
+      tempCtx.fillStyle = "white";
+      tempCtx.fillRect(0, 0, temp.width, temp.height);
+      tempCtx.drawImage(canvas, 0, 0);
+
+      const link = document.createElement("a");
+      link.download = "air-gesture-drawing.png";
+      link.href = temp.toDataURL("image/png");
+      link.click();
+
+      setStatus("Drawing saved as PNG.");
+    });
+
+    const hands = new Hands({
+      locateFile: (file) => {
+        return "https://cdn.jsdelivr.net/npm/@mediapipe/hands/" + file;
+      }
+    });
+
+    hands.setOptions({
+      maxNumHands: 1,
+      modelComplexity: 1,
+      minDetectionConfidence: 0.65,
+      minTrackingConfidence: 0.65
+    });
+
+    hands.onResults((results) => {
+      if (!cameraStarted) return;
+
+      if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+        setStatus("Hand not detected. Bring your hand in front of camera.");
+        resetLine();
+        updateCursor(0, 0, false);
+        return;
+      }
+
+      const lm = results.multiHandLandmarks[0];
+
+      const indexTip = lm[8];
+      const indexPip = lm[6];
+      const middleTip = lm[12];
+      const middlePip = lm[10];
+      const ringTip = lm[16];
+      const ringPip = lm[14];
+      const pinkyTip = lm[20];
+      const pinkyPip = lm[18];
+
+      const indexUp = isFingerUp(indexTip, indexPip);
+      const middleUp = isFingerUp(middleTip, middlePip);
+      const ringUp = isFingerUp(ringTip, ringPip);
+      const pinkyUp = isFingerUp(pinkyTip, pinkyPip);
+
+      const x = (1 - indexTip.x) * window.innerWidth;
+      const y = indexTip.y * window.innerHeight;
+
+      updateCursor(x, y, true);
+
+      if (indexUp && !middleUp && !ringUp && !pinkyUp) {
+        setStatus("Drawing... ☝️");
+        drawLine(x, y);
+      } else if (indexUp && middleUp) {
+        setStatus("Move mode / stop drawing ✌️");
+        resetLine();
+      } else {
+        setStatus("Show only index finger to draw.");
+        resetLine();
+      }
+    });
+
+    startBtn.addEventListener("click", async () => {
+      try {
+        startBtn.disabled = true;
+        startBtn.textContent = "Starting...";
+        setStatus("Camera permission maango to Allow press karo.");
+
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error("Camera API not supported in this browser.");
+        }
+
+        camera = new Camera(video, {
+          onFrame: async () => {
+            await hands.send({ image: video });
+          },
+          width: 720,
+          height: 1280
+        });
+
+        await camera.start();
+
+        cameraStarted = true;
+        startBtn.style.display = "none";
+        setStatus("Camera started. ☝️ Index finger se draw karo, ✌️ two fingers se stop.");
+      } catch (err) {
+        console.error(err);
+        startBtn.disabled = false;
+        startBtn.textContent = "Start Camera";
+        setStatus("Camera failed. Chrome use karo, HTTPS/Vercel par open karo, aur camera permission Allow karo.");
+      }
+    });
+  </script>
+</body>
+</html>
